@@ -1,3 +1,8 @@
+#include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #include "../glx/hardext.h"
 #include "array.h"
 #include "debug.h"
@@ -379,21 +384,142 @@ void APIENTRY_GL4ES fpe_oldprogram(fpe_state_t* state) {
 }
 
 // ********* Shader stuffs handling *********
-void APIENTRY_GL4ES fpe_program(int ispoint) {
+// LIBGL_ASYNCPROGRAMS: the time given to building programs in the background (a start: the shaders made and
+// converted, their compile and the link begun; a finish: the program's uniforms and attributes read). It grows by a
+// quarter of the time that passes, up to 4 ms: a draw whose program finds none left is skipped as one whose program
+// is being built, so a burst of new programs is spread over the frames that follow instead of holding up one.
+#define FPE_ASYNC_SHARE     0.25
+#define FPE_ASYNC_MAX_MS    4.0
+static double fpe_async_time = FPE_ASYNC_MAX_MS, fpe_async_last = 0.0;
+
+static double fpe_Milliseconds()
+{
+#ifdef _WIN32
+    LARGE_INTEGER count, frequency;
+    QueryPerformanceCounter(&count);
+    QueryPerformanceFrequency(&frequency);
+    return (double)count.QuadPart*1000.0/(double)frequency.QuadPart;
+#else
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec*1000.0 + (double)t.tv_nsec/1000000.0;
+#endif
+}
+
+// Whether there is time left for building programs in the background, asked at now.
+static int fpe_AsyncTime(double now)
+{
+    if(fpe_async_last>0.0)
+        fpe_async_time += (now-fpe_async_last)*FPE_ASYNC_SHARE;
+    if(fpe_async_time>FPE_ASYNC_MAX_MS)
+        fpe_async_time = FPE_ASYNC_MAX_MS;
+    fpe_async_last = now;
+    return fpe_async_time>0.0;
+}
+
+// LIBGL_ASYNCPROGRAMS: a fixed-function program is built in the background. Its shaders compile and it links with no
+// question asked about how that went (each question waits for the driver to finish building), and the draws that
+// need it are skipped until fpe_ProgramDone finds the link done (gl4es_asyncLinks).
+static void fpe_ProgramStart(fpe_fpe_t* fpe)
+{
+    fpe->vert = gl4es_glCreateShader(GL_VERTEX_SHADER);
+    gl4es_glShaderSource(fpe->vert, 1, fpe_VertexShader(NULL, glstate->fpe_state), NULL);
+    gl4es_glCompileShader(fpe->vert);
+    fpe->frag = gl4es_glCreateShader(GL_FRAGMENT_SHADER);
+    gl4es_glShaderSource(fpe->frag, 1, fpe_FragmentShader(NULL, glstate->fpe_state), NULL);
+    gl4es_glCompileShader(fpe->frag);
+    gl4es_glAttachShader(fpe->prog, fpe->vert);
+    gl4es_glAttachShader(fpe->prog, fpe->frag);
+    gl4es_linkProgramStart(fpe->prog);
+    fpe->pending = 1;
+    DBG(printf("Building FPE shader in the background: %d\n", fpe->prog);)
+}
+
+// A draw into a framebuffer object waits for its program: what is drawn there can be drawn once and kept (a render
+// target the application does not draw again every frame), where a skipped draw would stay missing.
+static int fpe_DrawWaits()
+{
+    return glstate->fbo.fbo_draw && glstate->fbo.fbo_draw->id;
+}
+
+// 1 once the program fpe_ProgramStart started is built (the fpe then has it), 0 while it is not; with wait, once it
+// is.
+static int fpe_ProgramDone(fpe_fpe_t* fpe, int wait)
+{
+    if(!gl4es_linkProgramDone(fpe->prog, wait))
+        return 0;
+    fpe->pending = 0;
+    khint_t k_program;
+    khash_t(programlist) *programs = glstate->glsl->programs;
+    k_program = kh_get(programlist, programs, fpe->prog);
+    if (k_program != kh_end(programs))
+        fpe->glprogram = kh_value(programs, k_program);
+    if(fpe->glprogram && fpe->glprogram->linked) {
+        fpe_AddProgramPSA(fpe->prog, &fpe->state);
+    } else {
+        // The logs can be read now without waiting: the build is done.
+        LOAD_GLES2(glGetShaderInfoLog);
+        LOAD_GLES2(glGetProgramInfoLog);
+        char buff[1000];
+        GLint status;
+        gl4es_glGetShaderiv(fpe->vert, GL_COMPILE_STATUS, &status);
+        if(status!=GL_TRUE) {
+            gles_glGetShaderInfoLog(fpe->vert, 1000, NULL, buff);
+            printf("LIBGL: FPE Vertex shader compile failed: %s\n", buff);
+        }
+        gl4es_glGetShaderiv(fpe->frag, GL_COMPILE_STATUS, &status);
+        if(status!=GL_TRUE) {
+            gles_glGetShaderInfoLog(fpe->frag, 1000, NULL, buff);
+            printf("LIBGL: FPE Fragment shader compile failed: %s\n", buff);
+        }
+        gles_glGetProgramInfoLog(fpe->prog, 1000, NULL, buff);
+        printf("LIBGL: FPE Program link failed: %s\n", buff);
+    }
+    DBG(printf("Built FPE shader in the background: %d(%p)\n", fpe->prog, fpe->glprogram);)
+    return 1;
+}
+
+// 0 when the program of the current state is being built in the background (LIBGL_ASYNCPROGRAMS): the draw is
+// skipped.
+int APIENTRY_GL4ES fpe_program(int ispoint) {
     glstate->fpe_state->point = ispoint;
     fpe_state_t state;
     fpe_ReleventState(&state, glstate->fpe_state, 1);
     if(glstate->fpe==NULL || memcmp(&glstate->fpe->state, &state, sizeof(fpe_state_t))) {
         // get cached fpe (or new one)
         glstate->fpe = fpe_GetCache(glstate->fpe_cache, &state, 1);
-    }   
+    }
+    if(glstate->fpe->pending) {
+        if(fpe_DrawWaits())
+            return fpe_ProgramDone(glstate->fpe, 1);
+        double now = fpe_Milliseconds();
+        if(!fpe_AsyncTime(now))
+            return 0;
+        int done = fpe_ProgramDone(glstate->fpe, 0);
+        fpe_async_time -= fpe_Milliseconds()-now;
+        return done;
+    }
     if(glstate->fpe->glprogram==NULL) {
+        // In the background where it can be (not an ARB program's, nor for a draw into a framebuffer object), when
+        // there is time for it.
+        int async = globals4es.asyncprograms && !state.vertex_prg_id && !state.fragment_prg_id && gl4es_asyncLinks()
+            && !fpe_DrawWaits();
+        double now = 0.0;
+        if(async) {
+            now = fpe_Milliseconds();
+            if(!fpe_AsyncTime(now))
+                return 0;
+        }
         glstate->fpe->prog = gl4es_glCreateProgram();
         DBG(int from_psa = 1;)
         if(fpe_GetProgramPSA(glstate->fpe->prog, &state)==0) {
             DBG(from_psa = 0;)
             if(state.vertex_prg_id || state.fragment_prg_id) {
                 fpe_oldprogram(&state);
+            } else if(async) {
+                fpe_ProgramStart(glstate->fpe);
+                fpe_async_time -= fpe_Milliseconds()-now;
+                return 0;
             } else {
                 LOAD_GLES2(glGetShaderInfoLog);
                 LOAD_GLES2(glGetProgramInfoLog);
@@ -451,6 +577,7 @@ void APIENTRY_GL4ES fpe_program(int ispoint) {
         // all done
         DBG(printf("%s FPE shader : %d(%p)\n", from_psa?"Using Precomp":"Creating", glstate->fpe->prog, glstate->fpe->glprogram);)
     }
+    return 1;
 }
 
 // What a variant adds to the application's program, for the log.
@@ -830,7 +957,8 @@ void APIENTRY_GL4ES fpe_glNormal3f(GLfloat nx, GLfloat ny, GLfloat nz) {
 void APIENTRY_GL4ES fpe_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
     DBG(printf("fpe_glDrawArrays(%s, %d, %d), program=%d, instanceID=%u\n", PrintEnum(mode), first, count, glstate->glsl->program, glstate->instanceID);)
     scratch_t scratch = {0};
-    realize_glenv(mode==GL_POINTS, first, count, 0, NULL, &scratch);
+    if(!realize_glenv(mode==GL_POINTS, first, count, 0, NULL, &scratch))
+        return;     // (its program is being built: the draw is skipped)
     LOAD_GLES(glDrawArrays);
     gles_glDrawArrays(mode, first, count);
     free_scratch(&scratch);
@@ -839,7 +967,8 @@ void APIENTRY_GL4ES fpe_glDrawArrays(GLenum mode, GLint first, GLsizei count) {
 void APIENTRY_GL4ES fpe_glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *indices) {
     DBG(printf("fpe_glDrawElements(%s, %d, %s, %p), program=%d, instanceID=%u\n", PrintEnum(mode), count, PrintEnum(type), indices, glstate->glsl->program, glstate->instanceID);)
     scratch_t scratch = {0};
-    realize_glenv(mode==GL_POINTS, 0, count, type, indices, &scratch);
+    if(!realize_glenv(mode==GL_POINTS, 0, count, type, indices, &scratch))
+        return;     // (its program is being built: the draw is skipped)
     LOAD_GLES(glDrawElements);
     int use_vbo = 0;
     if(glstate->vao->elements && glstate->vao->elements->real_buffer && indices>=glstate->vao->elements->data && indices<=((void*)((char*)glstate->vao->elements->data+glstate->vao->elements->size))) {
@@ -860,7 +989,8 @@ void APIENTRY_GL4ES fpe_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei 
     LOAD_GLES2(glVertexAttrib4fv);
     scratch_t scratch = {0};
     GLfloat tmp[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    realize_glenv(mode==GL_POINTS, first, count, 0, NULL, &scratch);
+    if(!realize_glenv(mode==GL_POINTS, first, count, 0, NULL, &scratch))
+        return;     // (its program is being built: the draw is skipped)
     program_t *glprogram = glstate->gleshard->glprogram;
     for (GLint id=0; id<primcount; ++id) {
         GoUniformiv(glprogram, glprogram->builtin_instanceID, 1, 1, &id);
@@ -909,7 +1039,8 @@ void APIENTRY_GL4ES fpe_glDrawElementsInstanced(GLenum mode, GLsizei count, GLen
     LOAD_GLES(glDrawElements);
     LOAD_GLES2(glVertexAttrib4fv);
     scratch_t scratch = {0};
-    realize_glenv(mode==GL_POINTS, 0, count, type, indices, &scratch);
+    if(!realize_glenv(mode==GL_POINTS, 0, count, type, indices, &scratch))
+        return;     // (its program is being built: the draw is skipped)
     program_t *glprogram = glstate->gleshard->glprogram;
     int use_vbo = 0;
     void* inds;
@@ -1064,10 +1195,10 @@ int fpe_gettexture(int TMU) {
     return target;
 }
 
-void realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
+int realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
     // the handling of GL_BGRA size of GL_DOUBLE using 1 scratch in not ideal, and a waste when dealing with Buffers
     // TODO: have the scratch buffer part of the VBO, and tag it dirty when buffer is changed (or always dirty for VBO 0)
-    if(hardext.esversion==1) return;
+    if(hardext.esversion==1) return 1;
     LOAD_GLES2(glEnableVertexAttribArray)
     LOAD_GLES2(glDisableVertexAttribArray);
     LOAD_GLES2(glVertexAttribPointer);
@@ -1141,7 +1272,8 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
         if(glprogram != glstate->glsl->glprogram)
             fpe_SyncUniforms(&glstate->glsl->glprogram->cache, glprogram);
     } else {
-        fpe_program(ispoint);
+        if(!fpe_program(ispoint))
+            return 0;   // its program is being built
         if(glstate->gleshard->program != glstate->fpe->prog)
         {
             glstate->gleshard->program = glstate->fpe->prog;
@@ -1585,6 +1717,7 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
             gles_glDisableVertexAttribArray(i);
         }
     }
+    return 1;
 }
 
 void realize_blitenv(int alpha) {

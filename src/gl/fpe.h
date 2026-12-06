@@ -226,6 +226,7 @@ typedef struct fpe_fpe_s {
   fpe_state_t state;          // state relevant to the current fpe program
   program_t *glprogram;
   int     failed;             // a variant of a GLSL program that did not build: the program draws without it
+  int     pending;            // the program is being built in the background (LIBGL_ASYNCPROGRAMS): its draws are skipped
 } fpe_fpe_t;
 
 #ifndef kh_fpecachelist_t
@@ -281,7 +282,8 @@ void builtin_Init(program_t *glprogram);
 int builtin_CheckUniform(program_t *glprogram, char* name, GLint id, int size);
 int builtin_CheckVertexAttrib(program_t *glprogram, char* name, GLint id);
 
-void realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch);
+// 0 when the draw is to be skipped: its fixed-function program is being built in the background (LIBGL_ASYNCPROGRAMS).
+int realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch);
 void realize_blitenv(int alpha);
 
 #endif // _GL4ES_FPE_H_
