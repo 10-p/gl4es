@@ -680,7 +680,7 @@ void initialize_gl4es() {
     if(hardext.shader_fbfetch) {
       env(LIBGL_SHADERBLEND, globals4es.shaderblend, "Blend will be handled in shaders");
     }
-    if(hardext.esversion>2) {
+    if(hardext.esversion>2 || hardext.timerquery) {
       env(LIBGL_ASYNCPROGRAMS, globals4es.asyncprograms, "Fixed-function programs are built in the background: a draw whose program is not built yet is skipped");
     }
     if(hardext.prgbin_n>0 && !globals4es.notexarray) {

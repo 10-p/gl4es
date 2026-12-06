@@ -209,6 +209,7 @@ typedef struct {
     GLuint          id;     // internal id of the shader
     int             linked;
     void*           linkfence;  // a link started in the background: the fence placed after it
+    GLuint          linkquery;  // or, on GLES2, the timer query placed after it
     int             validated;
     GLenum          valid_result;
     int             attach_cap;

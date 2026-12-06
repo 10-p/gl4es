@@ -420,6 +420,9 @@ void GetHardwareExtensions(int notest)
         SHUT_LOGD("Max vertex attrib: %d\n", hardext.maxvattrib);
         S("GL_OES_standard_derivatives ", derivatives, 1);
         S("GL_ARM_shader_framebuffer_fetch", shader_fbfetch, 1);
+        // (Matched without its prefix: WebGL lists each extension with and without it, and the last name of the
+        // list has no space after it.)
+        S("EXT_disjoint_timer_query", timerquery, 0);
         S("GL_OES_get_program ", prgbinary, 1);
         if(!hardext.prgbinary) {
             S("GL_OES_get_program_binary ", prgbinary, 1);
