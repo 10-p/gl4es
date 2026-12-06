@@ -208,6 +208,8 @@ typedef struct {
 typedef struct {
     GLuint          id;     // internal id of the shader
     int             linked;
+    void*           linkfence;  // a link started in the background: the fence placed after it
+    GLuint          linkquery;  // or, on GLES2, the timer query placed after it
     int             validated;
     GLenum          valid_result;
     int             attach_cap;
@@ -303,6 +305,10 @@ void APIENTRY_GL4ES gl4es_glValidateProgram(GLuint program);
 
 int gl4es_useProgramBinary(GLuint program, int length, GLenum format, const void* binary);    // internal
 int gl4es_getProgramBinary(GLuint program, int *length, GLenum *format, void** binary);    // internal
+
+int gl4es_asyncLinks();                         // internal
+void gl4es_linkProgramStart(GLuint program);    // internal
+int gl4es_linkProgramDone(GLuint program, int wait); // internal
 
 #define CHECK_PROGRAM(type, program) \
     if(!program) { \

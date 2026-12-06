@@ -66,6 +66,7 @@ typedef struct _globals4es {
  int noclean;
  int dbgshaderconv;
  int nopsa;
+ int asyncprograms;
  int noes2;
  int nointovlhack;
  int forcehighp;

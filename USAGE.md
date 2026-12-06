@@ -344,6 +344,12 @@ Disable the use of the Precompiled Shader Archive
 Set a custom path for Precompile Shader Archive
 * XXXXX : set that path. Archive will be saved at XXXXX/.gl4es.psa
 
+##### LIBGL_ASYNCPROGRAMS
+Build the programs of the fixed-function pipeline in the background. Only for GLES2+.
+* 0 : Default: a draw that needs a program not built yet waits for its build
+* 1 : A new program's shaders compile and it links without the draw waiting for it, and the draws that need it are skipped until it is built (a draw into a framebuffer object waits for it). Where asking whether a shader compiled or a program linked waits for the driver to build it, as it does on WebGL, the frame no longer stops for each new program.
+It needs a way to know a link is done without waiting for it: a fence placed after the link (GLES3, WebGL 2), or on GLES2 an empty timer query (GL_EXT_disjoint_timer_query, WebGL 1). Elsewhere programs are built as with 0.
+
 ##### LIBGL_USEVBO
 Usage of VBO in certain cases. Only for GLES2+. The 2 and 3 mode are experimental and will probably be slower anyway.
 * 0 : Disable the use of VBO.

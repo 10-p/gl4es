@@ -75,6 +75,7 @@ typedef struct _hardext {
     int astc;           // GL_KHR_texture_compression_astc_ldr (or WebGL's)
     int etc2;           // ETC2/EAC: core in an OpenGL ES 3 context, WEBGL_compressed_texture_etc on the web
     int astcdecode;     // GL_EXT_texture_compression_astc_decode_mode: ASTC can be decoded at 8-bit precision
+    int timerquery;     // GL_EXT_disjoint_timer_query (or WebGL 1's; the name also matches WebGL 2's, which has no begin or end)
     int glsl300es;      // does version 300es glsl shader are supported ?
     int glsl310es;      // does version 300es glsl shader are supported ?
 } hardext_t;

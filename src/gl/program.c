@@ -137,7 +137,74 @@ GLuint APIENTRY_GL4ES gl4es_glCreateProgram(void) {
 void actually_deleteshader(GLuint shader);
 void actually_detachshader(GLuint shader);
 
+// LIBGL_ASYNCPROGRAMS: how a link started in the background is known to be done without waiting for it: a fence placed
+// after the link (OpenGL ES 3, WebGL 2) signals once the commands ahead of it have run, the link's with them, and the
+// link status and the uniforms asked then no longer wait on the driver (on WebGL, the browser's GPU process). OpenGL
+// ES 2 (WebGL 1) has no fences: there an empty timer query (EXT_disjoint_timer_query) placed after the link has its
+// result once the commands ahead of it have run.
+#ifndef GL_SYNC_STATUS
+#define GL_SYNC_STATUS                  0x9114
+#endif
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE   0x9117
+#endif
+#ifndef GL_SIGNALED
+#define GL_SIGNALED                     0x9119
+#endif
+#ifndef GL_TIME_ELAPSED_EXT
+#define GL_TIME_ELAPSED_EXT             0x88BF
+#endif
+#ifndef GL_QUERY_RESULT_AVAILABLE_EXT
+#define GL_QUERY_RESULT_AVAILABLE_EXT   0x8867
+#endif
+typedef void* (APIENTRY_GLES * linkFenceSync_PTR)(GLenum condition, GLbitfield flags);
+typedef void (APIENTRY_GLES * linkGetSynciv_PTR)(void* sync, GLenum pname, GLsizei bufsize, GLsizei* length, GLint* values);
+typedef void (APIENTRY_GLES * linkDeleteSync_PTR)(void* sync);
+static linkFenceSync_PTR link_fencesync;
+static linkGetSynciv_PTR link_getsynciv;
+static linkDeleteSync_PTR link_deletesync;
+typedef void (APIENTRY_GLES * linkGenQueries_PTR)(GLsizei n, GLuint* ids);
+typedef void (APIENTRY_GLES * linkDeleteQueries_PTR)(GLsizei n, const GLuint* ids);
+typedef void (APIENTRY_GLES * linkBeginQuery_PTR)(GLenum target, GLuint id);
+typedef void (APIENTRY_GLES * linkEndQuery_PTR)(GLenum target);
+typedef void (APIENTRY_GLES * linkGetQueryObjectuiv_PTR)(GLuint id, GLenum pname, GLuint* params);
+static linkGenQueries_PTR link_genqueries;
+static linkDeleteQueries_PTR link_deletequeries;
+static linkBeginQuery_PTR link_beginquery;
+static linkEndQuery_PTR link_endquery;
+static linkGetQueryObjectuiv_PTR link_getqueryobjectuiv;
+
+// Whether a link can be started in the background: whether there is a way to know when it is done.
+int gl4es_asyncLinks()
+{
+    static int checked = 0, available = 0;
+    if(!checked) {
+        checked = 1;
+        if(hardext.esversion>2) {
+            link_fencesync = (linkFenceSync_PTR)proc_address(gles, "glFenceSync");
+            link_getsynciv = (linkGetSynciv_PTR)proc_address(gles, "glGetSynciv");
+            link_deletesync = (linkDeleteSync_PTR)proc_address(gles, "glDeleteSync");
+            if(!link_getsynciv || !link_deletesync)
+                link_fencesync = NULL;
+        } else if(hardext.timerquery) {
+            link_genqueries = (linkGenQueries_PTR)proc_address(gles, "glGenQueriesEXT");
+            link_deletequeries = (linkDeleteQueries_PTR)proc_address(gles, "glDeleteQueriesEXT");
+            link_beginquery = (linkBeginQuery_PTR)proc_address(gles, "glBeginQueryEXT");
+            link_endquery = (linkEndQuery_PTR)proc_address(gles, "glEndQueryEXT");
+            link_getqueryobjectuiv = (linkGetQueryObjectuiv_PTR)proc_address(gles, "glGetQueryObjectuivEXT");
+            if(!link_deletequeries || !link_beginquery || !link_endquery || !link_getqueryobjectuiv)
+                link_genqueries = NULL;
+        }
+        available = link_fencesync || link_genqueries;
+    }
+    return available;
+}
+
 void deleteProgram(program_t *glprogram, khint_t k_program) {
+    if(glprogram->linkfence)
+        link_deletesync(glprogram->linkfence);
+    if(glprogram->linkquery)
+        link_deletequeries(1, &glprogram->linkquery);
     free(glprogram->attach);
     // clean attribloc
     if(glprogram->attribloc) {
@@ -732,12 +799,10 @@ void APIENTRY_GL4ES gl4es_glProgramBinary(GLuint program, GLenum binaryFormat, c
         errorShim(GL_INVALID_OPERATION);
 }
 
-void APIENTRY_GL4ES gl4es_glLinkProgram(GLuint program) {
-    DBG(printf("glLinkProgram(%d)\n", program);)
-    FLUSH_BEGINEND;
-    CHECK_PROGRAM(void, program)
-    noerrorShim();
-
+// What a link does ahead of the GLES link: the attached shaders made compatible, the default shader a program
+// without one gets, the built-in attributes' locations.
+static void link_prepare(program_t *glprogram)
+{
     clear_program(glprogram);
 
     // check if attached shaders are compatible in term of varying...
@@ -786,6 +851,15 @@ void APIENTRY_GL4ES gl4es_glLinkProgram(GLuint program) {
             if(attribute)
                 gl4es_glBindAttribLocation(glprogram->id, i, attribute);
         }
+}
+
+void APIENTRY_GL4ES gl4es_glLinkProgram(GLuint program) {
+    DBG(printf("glLinkProgram(%d)\n", program);)
+    FLUSH_BEGINEND;
+    CHECK_PROGRAM(void, program)
+    noerrorShim();
+
+    link_prepare(glprogram);
     // ok, continue with linking
     LOAD_GLES2(glLinkProgram);
     if(gles_glLinkProgram) {
@@ -811,6 +885,65 @@ void APIENTRY_GL4ES gl4es_glLinkProgram(GLuint program) {
         noerrorShim();
     }
     glprogram->linked = 1;
+}
+
+// Starts a program's link without waiting for it, nor asking how it went (each would wait for the driver to build
+// the program): gl4es_linkProgramDone tells when it is done (LIBGL_ASYNCPROGRAMS).
+void gl4es_linkProgramStart(GLuint program)
+{
+    FLUSH_BEGINEND;
+    CHECK_PROGRAM(void, program)
+    noerrorShim();
+
+    link_prepare(glprogram);
+    LOAD_GLES2(glLinkProgram);
+    gles_glLinkProgram(glprogram->id);
+    glprogram->linked = 0;
+    if(link_fencesync)
+        glprogram->linkfence = link_fencesync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    else if(link_genqueries) {
+        link_genqueries(1, &glprogram->linkquery);
+        link_beginquery(GL_TIME_ELAPSED_EXT, glprogram->linkquery);
+        link_endquery(GL_TIME_ELAPSED_EXT);
+    }
+}
+
+// Whether the link gl4es_linkProgramStart started is done, asked without waiting for it (gl4es_asyncLinks), or, with
+// wait, once it is. Once it is, the program is as glLinkProgram leaves it: linked, with its uniforms and attributes,
+// or not linked.
+int gl4es_linkProgramDone(GLuint program, int wait)
+{
+    program_t *glprogram = NULL;
+    khint_t k = kh_get(programlist, glstate->glsl->programs, program);
+    if(k != kh_end(glstate->glsl->programs))
+        glprogram = kh_value(glstate->glsl->programs, k);
+    if(!glprogram)
+        return 1;
+    LOAD_GLES2(glGetProgramiv);
+    if(glprogram->linkfence) {
+        GLint status = 0;
+        if(!wait)
+            link_getsynciv(glprogram->linkfence, GL_SYNC_STATUS, 1, NULL, &status);
+        if(!wait && status!=GL_SIGNALED)
+            return 0;
+        link_deletesync(glprogram->linkfence);
+        glprogram->linkfence = NULL;
+    } else if(glprogram->linkquery) {
+        GLuint available = 0;
+        if(!wait)
+            link_getqueryobjectuiv(glprogram->linkquery, GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+        if(!wait && !available)
+            return 0;
+        link_deletequeries(1, &glprogram->linkquery);
+        glprogram->linkquery = 0;
+    }
+    gles_glGetProgramiv(glprogram->id, GL_LINK_STATUS, &glprogram->linked);
+    DBG(printf("linkProgramDone(%d): link status = %d\n", program, glprogram->linked);)
+    if(glprogram->linked) {
+        fill_program(glprogram);
+        glprogram->linked = 1;
+    }
+    return 1;
 }
 
 void APIENTRY_GL4ES gl4es_glUseProgram(GLuint program) {
