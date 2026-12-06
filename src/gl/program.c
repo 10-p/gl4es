@@ -174,13 +174,17 @@ static linkBeginQuery_PTR link_beginquery;
 static linkEndQuery_PTR link_endquery;
 static linkGetQueryObjectuiv_PTR link_getqueryobjectuiv;
 
-// Whether a link can be started in the background: whether there is a way to know when it is done.
+// Whether a link can be started in the background: whether there is a way to know when it is done. The context
+// decides, not gl4es' own back end: a GLES2 back end can run on a GLES3 context (WebGL 2), which has fences, and whose
+// timer query extension (WebGL 2's) has no begin or end.
 int gl4es_asyncLinks()
 {
     static int checked = 0, available = 0;
     if(!checked) {
         checked = 1;
-        if(hardext.esversion>2) {
+        LOAD_GLES(glGetString);
+        const char *version = (const char *)gles_glGetString(GL_VERSION);
+        if(version && strstr(version, "OpenGL ES 3")) {
             link_fencesync = (linkFenceSync_PTR)proc_address(gles, "glFenceSync");
             link_getsynciv = (linkGetSynciv_PTR)proc_address(gles, "glGetSynciv");
             link_deletesync = (linkDeleteSync_PTR)proc_address(gles, "glDeleteSync");
