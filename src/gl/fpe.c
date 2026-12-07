@@ -1413,7 +1413,8 @@ int realize_glenv(int ispoint, int first, int count, GLenum type, const void* in
                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotDirection, 3, 1, glstate->light.lights[i].spotDirection);
                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotExponent, 1, 1, &glstate->light.lights[i].spotExponent);
                GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCutoff, 1, 1, &glstate->light.lights[i].spotCutoff);
-               if(!memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat)))
+               // spotCosCutoff is recomputed when the light's cutoff differs from the one it was computed for
+               if(memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat)))
                {
                     memcpy(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat));
                     glprogram->builtin_lights[i].oldspotCosCutoff = cosf(glstate->light.lights[i].spotCutoff*3.1415926535f/180.0f);
@@ -1777,6 +1778,7 @@ void builtin_Init(program_t *glprogram) {
         glprogram->builtin_lights[i].spotExponent = -1;
         glprogram->builtin_lights[i].spotCutoff = -1;
         glprogram->builtin_lights[i].spotCosCutoff = -1;
+        glprogram->builtin_lights[i].oldspotCutoff = -1.0f;    // no cutoff is negative: the first upload computes the cosine
         glprogram->builtin_lights[i].constantAttenuation = -1;
         glprogram->builtin_lights[i].linearAttenuation = -1;
         glprogram->builtin_lights[i].quadraticAttenuation = -1;
