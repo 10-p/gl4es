@@ -517,7 +517,8 @@ const char* const* fpe_VertexShader(shaderconv_need_t* need, fpe_state_t *state)
                         sprintf(buff, "spot = max(dot(-normalize(vertex.xyz), _gl4es_LightSource_%d.spotDirection), 0.);\n", i);
                         if(!need_vertex) need_vertex=1;
                     } else*/ {
-                        sprintf(buff, "spot = max(dot(-VP, _gl4es_LightSource_%d.spotDirection), 0.);\n", i);
+                        // GL uses the unit spot direction (the stored one is as given, transformed by the modelview)
+                        sprintf(buff, "spot = max(dot(-VP, normalize(_gl4es_LightSource_%d.spotDirection)), 0.);\n", i);
                     }
                     ShadAppend(buff);
                     sprintf(buff, "if(spot<_gl4es_LightSource_%d.spotCosCutoff) spot=0.0; else spot=pow(spot, _gl4es_LightSource_%d.spotExponent);\n", i, i);
