@@ -189,6 +189,15 @@ void APIENTRY_GL4ES gl4es_glDeleteFramebuffers(GLsizei n, GLuint *framebuffers) 
     }
 }
 
+// The application draws this framebuffer object's whole contents again every frame (its scene target, presented
+// from it): with LIBGL_ASYNCPROGRAMS a draw into it whose program is not built yet is skipped, as a draw into
+// framebuffer 0 is, instead of waiting for the program.
+EXPORT void gl4es_framebufferRedrawn(GLuint framebuffer, int redrawn) {
+    glframebuffer_t *fb = framebuffer ? find_framebuffer(framebuffer) : NULL;
+    if(fb)
+        fb->redrawn = redrawn;
+}
+
 GLboolean APIENTRY_GL4ES gl4es_glIsFramebuffer(GLuint framebuffer) {
     DBG(printf("glIsFramebuffer(%u)\n", framebuffer);)
     LOAD_GLES2_OR_OES(glIsFramebuffer);

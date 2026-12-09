@@ -347,7 +347,7 @@ Set a custom path for Precompile Shader Archive
 ##### LIBGL_ASYNCPROGRAMS
 Build the programs of the fixed-function pipeline in the background. Only for GLES2+.
 * 0 : Default: a draw that needs a program not built yet waits for its build
-* 1 : A new program's shaders compile and it links without the draw waiting for it, and the draws that need it are skipped until it is built (a draw into a framebuffer object waits for it). Where asking whether a shader compiled or a program linked waits for the driver to build it, as it does on WebGL, the frame no longer stops for each new program.
+* 1 : A new program's shaders compile and it links without the draw waiting for it, and the draws that need it are skipped until it is built (a draw into a framebuffer object waits for it, unless the application has said with `gl4es_framebufferRedrawn` (include/gl4esinit.h) that it draws that one again whole every frame). Where asking whether a shader compiled or a program linked waits for the driver to build it, as it does on WebGL, the frame no longer stops for each new program.
 It needs a way to know a link is done without waiting for it: a fence placed after the link on a GLES3 context (WebGL 2), whichever LIBGL_ES gl4es runs there, or on a GLES2 context an empty timer query (GL_EXT_disjoint_timer_query, WebGL 1). Elsewhere programs are built as with 0.
 
 ##### LIBGL_USEVBO

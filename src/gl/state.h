@@ -292,6 +292,7 @@ typedef struct {
     GLenum read_type;
     int    n_draw;
     GLenum drawbuff[MAX_DRAW_BUFFERS];    //TODO: define a MAX_DRAWBUFF?
+    int    redrawn;                       // drawn again whole every frame (gl4es_framebufferRedrawn)
 } glframebuffer_t;
 
 typedef struct {
