@@ -436,10 +436,11 @@ static void fpe_ProgramStart(fpe_fpe_t* fpe)
 }
 
 // A draw into a framebuffer object waits for its program: what is drawn there can be drawn once and kept (a render
-// target the application does not draw again every frame), where a skipped draw would stay missing.
+// target the application does not draw again every frame), where a skipped draw would stay missing. One the
+// application draws again whole every frame (gl4es_framebufferRedrawn) is as framebuffer 0.
 static int fpe_DrawWaits()
 {
-    return glstate->fbo.fbo_draw && glstate->fbo.fbo_draw->id;
+    return glstate->fbo.fbo_draw && glstate->fbo.fbo_draw->id && !glstate->fbo.fbo_draw->redrawn;
 }
 
 // 1 once the program fpe_ProgramStart started is built (the fpe then has it), 0 while it is not; with wait, once it
