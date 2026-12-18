@@ -681,7 +681,7 @@ void initialize_gl4es() {
       env(LIBGL_SHADERBLEND, globals4es.shaderblend, "Blend will be handled in shaders");
     }
     // (Whether the context has a way to tell a link is done is asked at the first program: gl4es_asyncLinks.)
-    env(LIBGL_ASYNCPROGRAMS, globals4es.asyncprograms, "Fixed-function programs are built in the background where the context can tell a link is done: a draw whose program is not built yet uses the last ready program its identity drew with, else is skipped");
+    env(LIBGL_ASYNCPROGRAMS, globals4es.asyncprograms, "Fixed-function programs are built in the background where the context can tell a link is done: a draw whose program is not built yet uses the closest of the last ready programs its identity drew with, else is skipped");
     if(hardext.prgbin_n>0 && !globals4es.notexarray) {
         env(LIBGL_NOPSA, globals4es.nopsa, "Don't use PrecompiledShaderArchive");
         if(globals4es.nopsa==0) {
