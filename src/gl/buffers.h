@@ -8,6 +8,7 @@
 // VBO *****************
 typedef struct {
     GLuint      buffer;
+    unsigned int serial;    // stand-in programs: unique per buffer made (fpe_standin.h)
     GLuint      real_buffer;
     GLenum      type;
     GLsizeiptr  size;

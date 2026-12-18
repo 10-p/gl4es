@@ -80,6 +80,8 @@ struct glstate_s {
     fpe_fpe_t           *fpe;
     fpestatus_t         fpe_client;
     fpe_cache_t         *fpe_cache;
+    struct standin_s    *standin;           // stand-in programs (fpe_standin.h)
+    unsigned long long  drawname;           // gl4es_drawName: the application's name for the next draw
     gleshard_t          *gleshard;          //shared
     glesblit_t          *blit;
     fbo_t               fbo;

@@ -171,6 +171,10 @@
 			<Option compilerVar="CC" />
 		</Unit>
 		<Unit filename="src/gl/fpe_shader.h" />
+		<Unit filename="src/gl/fpe_standin.c">
+			<Option compilerVar="CC" />
+		</Unit>
+		<Unit filename="src/gl/fpe_standin.h" />
 		<Unit filename="src/gl/framebuffers.c">
 			<Option compilerVar="CC" />
 		</Unit>

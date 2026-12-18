@@ -18,6 +18,7 @@
 #include "shaderconv.h"
 
 #include "fpe.h"
+#include "fpe_standin.h"
 
 #define fpe_state_t fpe_state_t
 #define fpe_fpe_t fpe_fpe_t
@@ -52,6 +53,8 @@ void fpe_Init(glstate_t *glstate) {
 void fpe_Dispose(glstate_t *glstate) {
     fpe_disposeCache(glstate->fpe_cache, 0);
     glstate->fpe_cache = NULL;
+    standin_free(glstate->standin);
+    glstate->standin = NULL;
 }
 
 void APIENTRY_GL4ES fpe_ReleventState_DefaultVertex(fpe_state_t *dest, fpe_state_t *src, shaderconv_need_t* need)
@@ -1196,9 +1199,69 @@ int fpe_gettexture(int TMU) {
     return target;
 }
 
+// A draw's identity as gl4es infers it: the textures bound on the units its state uses, and the range it draws of
+// buffers made with GL_STATIC_DRAW (a buffer filled again for each draw tells nothing).
+static uint64_t fpe_StandInIdentity(int first, int count, GLenum type, const void* indices)
+{
+    uint64_t h = 0x5354414E44494EULL;
+    for(int i=0; i<hardext.maxtex; ++i)
+        if(glstate->fpe_state->texture[i].textype) {
+            int t = fpe_gettexture(i);
+            gltexture_t* tex = (t<0)?NULL:glstate->texture.bound[i][t];
+            h = standin_mix(h, ((uint64_t)(i+1)<<32) | (tex?tex->serial:0));
+        }
+    glbuffer_t* e = glstate->vao->elements;
+    if(type && e && e->usage==GL_STATIC_DRAW && (const char*)indices>=(const char*)e->data
+        && (const char*)indices<(const char*)e->data+e->size) {
+        h = standin_mix(h, e->serial);
+        h = standin_mix(h, ((uint64_t)((const char*)indices-(const char*)e->data)<<32) | (uint32_t)count);
+    }
+    vertexattrib_t* v = &glstate->vao->vertexattrib[ATT_VERTEX];
+    if(v->buffer && v->buffer->usage==GL_STATIC_DRAW) {
+        h = standin_mix(h, ((uint64_t)v->buffer->serial<<32) | (uint32_t)(uintptr_t)v->pointer);
+        if(!type)
+            h = standin_mix(h, ((uint64_t)(uint32_t)first<<32) | (uint32_t)count);
+    }
+    return h?h:1;
+}
+
+// The fpe the draw is made with: the state's, or while that one is being built (LIBGL_ASYNCPROGRAMS) the last ready
+// one the draw's identity drew with (its name, else the identity gl4es infers); NULL when the draw is skipped.
+static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int count, GLenum type, const void* indices)
+{
+    if(!globals4es.asyncprograms || !gl4es_asyncLinks())
+        return fpe_program(ispoint)?glstate->fpe:NULL;
+    if(!glstate->standin && !(glstate->standin = standin_new()))
+        return fpe_program(ispoint)?glstate->fpe:NULL;
+    standin_t* s = glstate->standin;
+    int ready = fpe_program(ispoint);
+    uint64_t id = fpe_StandInIdentity(first, count, type, indices);
+    if(name)
+        name = standin_mix(0x4E414D45ULL, name);
+    if(ready) {
+        fpe_fpe_t* fpe = glstate->fpe;
+        if(fpe->glprogram && fpe->glprogram->linked) {
+            standin_put(s, id, fpe);
+            if(name)
+                standin_put(s, name, fpe);
+        }
+        return fpe;
+    }
+    fpe_fpe_t* use = name?(fpe_fpe_t*)standin_find(s, name):NULL;
+    return use?use:(fpe_fpe_t*)standin_find(s, id);
+}
+
+// The application's name for its next draw: a mesh or surface and its pass, 0 for none.
+EXPORT void gl4es_drawName(unsigned long long name) {
+    if(glstate)
+        glstate->drawname = name;
+}
+
 int realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
     // the handling of GL_BGRA size of GL_DOUBLE using 1 scratch in not ideal, and a waste when dealing with Buffers
     // TODO: have the scratch buffer part of the VBO, and tag it dirty when buffer is changed (or always dirty for VBO 0)
+    uint64_t name = glstate->drawname;  // for this draw only
+    glstate->drawname = 0;
     if(hardext.esversion==1) return 1;
     LOAD_GLES2(glEnableVertexAttribArray)
     LOAD_GLES2(glDisableVertexAttribArray);
@@ -1273,12 +1336,13 @@ int realize_glenv(int ispoint, int first, int count, GLenum type, const void* in
         if(glprogram != glstate->glsl->glprogram)
             fpe_SyncUniforms(&glstate->glsl->glprogram->cache, glprogram);
     } else {
-        if(!fpe_program(ispoint))
-            return 0;   // its program is being built
-        if(glstate->gleshard->program != glstate->fpe->prog)
+        fpe_fpe_t* fpe = fpe_DrawProgram(name, ispoint, first, count, type, indices);
+        if(!fpe)
+            return 0;   // its program is being built, with no stand-in
+        if(glstate->gleshard->program != fpe->prog)
         {
-            glstate->gleshard->program = glstate->fpe->prog;
-            glstate->gleshard->glprogram = glstate->fpe->glprogram;
+            glstate->gleshard->program = fpe->prog;
+            glstate->gleshard->glprogram = fpe->glprogram;
             if (gl4es_glIsProgram(glstate->gleshard->program)) {
               gles_glUseProgram(glstate->gleshard->program);
               DBG(printf("Use FPE program %d\n", glstate->gleshard->program);)

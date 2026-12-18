@@ -27,6 +27,9 @@ void* APIENTRY_GL4ES gl4es_GetProcAddress(const char *name);
 // the application draws this framebuffer object's whole contents again every frame (redrawn 1): with
 // LIBGL_ASYNCPROGRAMS a draw into it whose program is not built yet is skipped instead of waiting, as into framebuffer 0
 void gl4es_framebufferRedrawn(unsigned int framebuffer, int redrawn);
+// the application's name for its next draw (a mesh or surface and its pass; 0 for none): with LIBGL_ASYNCPROGRAMS,
+// while the draw's program is being built it is made with the last ready program that name drew with
+void gl4es_drawName(unsigned long long name);
 
 #ifdef __cplusplus
 }

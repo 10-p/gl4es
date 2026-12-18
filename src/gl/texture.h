@@ -118,6 +118,7 @@ typedef struct {
 
 typedef struct {
     GLuint texture;
+    unsigned int serial;    // stand-in programs: unique per texture made (fpe_standin.h)
     GLuint glname;
     GLenum target;
     GLsizei width;

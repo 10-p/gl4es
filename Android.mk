@@ -37,6 +37,7 @@ LOCAL_SRC_FILES := \
 	src/gl/fpe.c \
 	src/gl/fpe_cache.c \
 	src/gl/fpe_shader.c \
+	src/gl/fpe_standin.c \
 	src/gl/framebuffers.c \
 	src/gl/gl_lookup.c \
 	src/gl/getter.c \
