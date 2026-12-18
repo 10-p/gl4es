@@ -24,6 +24,7 @@ SET(GL_SRC
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/fpe.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/fpe_cache.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/fpe_shader.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/gl/fpe_standin.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/framebuffers.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/gl_lookup.c
     ${CMAKE_CURRENT_SOURCE_DIR}/gl/getter.c

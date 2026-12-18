@@ -8,6 +8,7 @@
 #include "debug.h"
 #include "enum_info.h"
 #include "fpe.h"
+#include "fpe_standin.h"
 #include "framebuffers.h"
 #include "gles.h"
 #include "init.h"
@@ -151,6 +152,7 @@ gltexture_t* gl4es_getTexture(GLenum target, GLuint texture) {
         tex = kh_value(list, k) = malloc(sizeof(gltexture_t));
         memset(tex, 0, sizeof(gltexture_t));
         tex->texture = texture;
+        tex->serial = standin_serial();
         if (texture)
             gles_glGenTextures(1, &tex->glname);
         else
@@ -462,6 +464,7 @@ void APIENTRY_GL4ES gl4es_glGenTextures(GLsizei n, GLuint * textures) {
             tex = kh_value(list, k) = malloc(sizeof(gltexture_t));
             memset(tex, 0, sizeof(gltexture_t));
             tex->texture = textures[i];
+            tex->serial = standin_serial();
             tex->glname = textures[i];
             tex->adjustxy[0] = tex->adjustxy[1] = 1.f;
             tex->mipmap_auto = (globals4es.automipmap==1);

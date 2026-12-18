@@ -2,6 +2,7 @@
 #include "wrap/gl4es.h"
 #include "wrap/stub.h"
 #include "directstate.h"
+#include "fpe.h"
 #include "framebuffers.h"
 #include "init.h"
 #include "line.h"
@@ -1053,6 +1054,9 @@ void* APIENTRY_GL4ES gl4es_GetProcAddress(const char *name) {
 
     // IPointer
     //_EX(glVertexAttribIPointer);
+
+    // gl4es' own (include/gl4esinit.h)
+    EX(gl4es_drawName);
 
     DBG(printf("NULL\n");)
     if (!globals4es.silentstub) LOGD("GL4ES GetProcAddress: %s not found.\n", name);

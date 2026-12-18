@@ -4,6 +4,7 @@
 #include "../glx/hardext.h"
 #include "attributes.h"
 #include "debug.h"
+#include "fpe_standin.h"
 #include "gl4es.h"
 #include "glstate.h"
 #include "logs.h"
@@ -112,6 +113,7 @@ void APIENTRY_GL4ES gl4es_glGenBuffers(GLsizei n, GLuint * buffers) {
         k = kh_put(buff, list, b, &ret);
         glbuffer_t *buff = kh_value(list, k) = malloc(sizeof(glbuffer_t));
         buff->buffer = b;
+        buff->serial = standin_serial();
         buff->type = 0; // no target for now
         buff->data = NULL;
         buff->usage = GL_STATIC_DRAW;
@@ -147,6 +149,7 @@ void APIENTRY_GL4ES gl4es_glBindBuffer(GLenum target, GLuint buffer) {
             k = kh_put(buff, list, buffer, &ret);
             buff = kh_value(list, k) = malloc(sizeof(glbuffer_t));
             buff->buffer = buffer;
+            buff->serial = standin_serial();
             buff->type = target;
             buff->data = NULL;
             buff->usage = GL_STATIC_DRAW;
