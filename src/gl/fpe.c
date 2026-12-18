@@ -1297,9 +1297,40 @@ static void fpe_StandInLights(const fpe_state_t* have, const fpe_state_t* want, 
         }
 }
 
+// The brightest channel the vertex colour of a fixed-function state can reach with the current material, light model
+// and vertex colour, its light slots fed by map (-1 none), before any light's angle or distance.
+static float fpe_StandInReach(const fpe_state_t* state, const int8_t* map)
+{
+    const GLfloat one[4] = {1.f, 1.f, 1.f, 1.f};
+    const GLfloat* col = glstate->vao->vertexattrib[ATT_COLOR].enabled?one:glstate->vavalue[ATT_COLOR];
+    float c[3];
+    if(!state->lighting) {
+        for(int k=0; k<3; ++k)
+            c[k] = col[k];
+    } else {
+        const material_t* m = &glstate->material.front;
+        int cm = state->color_material, mode = state->cm_front_mode;
+        const GLfloat* em = (cm && mode==FPE_CM_EMISSION)?col:m->emission;
+        const GLfloat* am = (cm && (mode==FPE_CM_AMBIENT || mode==FPE_CM_AMBIENTDIFFUSE))?col:m->ambient;
+        const GLfloat* di = (cm && (mode==FPE_CM_DIFFUSE || mode==FPE_CM_AMBIENTDIFFUSE))?col:m->diffuse;
+        for(int k=0; k<3; ++k) {
+            c[k] = em[k] + am[k]*glstate->light.ambient[k];
+            for(int i=0; i<MAX_LIGHT; ++i)
+                if(state->light>>i&1 && map[i]>=0) {
+                    const light_t* l = &glstate->light.lights[map[i]];
+                    c[k] += di[k]*l->diffuse[k] + am[k]*l->ambient[k];
+                }
+        }
+    }
+    float reach = c[0];
+    if(c[1]>reach) reach = c[1];
+    if(c[2]>reach) reach = c[2];
+    return reach;
+}
+
 // The fpe the draw is made with: the state's, or while that one is being built (LIBGL_ASYNCPROGRAMS) the best of the
 // last ready ones the draw's identity drew with (its name, else the identity gl4es infers), whose light slots are
-// then fed by lightmap (fpe_StandInLights); NULL when the draw is skipped.
+// then fed by lightmap (fpe_StandInLights); NULL when the draw is skipped: no stand-in, or one that would be black.
 static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int count, GLenum type, const void* indices,
     int8_t* lightmap, int* standin)
 {
@@ -1328,6 +1359,12 @@ static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int cou
         use = fpe_StandInBest(standin_find(s, id), want);
     if(use) {
         fpe_StandInLights(&use->state, want, lightmap);
+        // a stand-in that can only come out black where the draw's own program shows it is no stand-in
+        int8_t own[MAX_LIGHT];
+        for(int i=0; i<MAX_LIGHT; ++i)
+            own[i] = i;
+        if(fpe_StandInReach(&use->state, lightmap)<1.f/64.f && fpe_StandInReach(want, own)>=1.f/16.f)
+            return NULL;
         *standin = 1;
     }
     return use;
