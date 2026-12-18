@@ -1225,10 +1225,85 @@ static uint64_t fpe_StandInIdentity(int first, int count, GLenum type, const voi
     return h?h:1;
 }
 
-// The fpe the draw is made with: the state's, or while that one is being built (LIBGL_ASYNCPROGRAMS) the last ready
-// one the draw's identity drew with (its name, else the identity gl4es infers); NULL when the draw is skipped.
-static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int count, GLenum type, const void* indices)
+// A light's kind in a fixed-function state, as its program is built for it: bit 0 positional (w!=0), bit 1 a cone.
+static inline int fpe_LightKind(const fpe_state_t* state, int i)
 {
+    return (state->light_direction>>i&1) | ((state->light_cutoff180>>i&1)<<1);
+}
+
+// How well a ready program stands in for the state's: the same lighting and colour sources first, then the same
+// state outside the lights, then how many of the current lights its slots of the same kind can carry.
+static int fpe_StandInScore(const fpe_state_t* have, const fpe_state_t* want)
+{
+    int score = 0;
+    if(have->lighting==want->lighting && have->color_material==want->color_material
+        && have->cm_front_mode==want->cm_front_mode && have->cm_back_mode==want->cm_back_mode)
+        score += 1<<10;
+    fpe_state_t t;
+    memcpy(&t, have, sizeof(t));
+    t.light = want->light;
+    t.light_direction = want->light_direction;
+    t.light_cutoff180 = want->light_cutoff180;
+    if(!memcmp(&t, want, sizeof(t)))
+        score += 1<<9;
+    int nh[4] = {0}, nw[4] = {0};
+    for(int i=0; i<MAX_LIGHT; ++i) {
+        if(have->light>>i&1) ++nh[fpe_LightKind(have, i)];
+        if(want->light>>i&1) ++nw[fpe_LightKind(want, i)];
+    }
+    for(int k=0; k<4; ++k)
+        score += nh[k]<nw[k]?nh[k]:nw[k];
+    return score;
+}
+
+// The best stand-in among an identity's ready programs (fpe_StandInScore), the most recent of equals.
+static fpe_fpe_t* fpe_StandInBest(void** list, const fpe_state_t* want)
+{
+    if(!list || !list[1])
+        return list?(fpe_fpe_t*)list[0]:NULL;
+    fpe_fpe_t* best = NULL;
+    int best_score = -1;
+    for(int i=0; i<STANDIN_KEEP && list[i]; ++i) {
+        int score = fpe_StandInScore(&((fpe_fpe_t*)list[i])->state, want);
+        if(score>best_score) {
+            best = (fpe_fpe_t*)list[i];
+            best_score = score;
+        }
+    }
+    return best;
+}
+
+// The current light each light slot of a stand-in is fed: one the draw has on of the slot's kind (the slot's own
+// first, then the others in order), else none (-1).
+static void fpe_StandInLights(const fpe_state_t* have, const fpe_state_t* want, int8_t* map)
+{
+    uint8_t left = want->light;
+    for(int i=0; i<MAX_LIGHT; ++i) {
+        map[i] = -1;
+        if((have->light&left)>>i&1 && fpe_LightKind(have, i)==fpe_LightKind(want, i)) {
+            map[i] = i;
+            left &= ~(1<<i);
+        }
+    }
+    for(int j=0; j<MAX_LIGHT && left; ++j)
+        if(left>>j&1) {
+            int kind = fpe_LightKind(want, j);
+            for(int i=0; i<MAX_LIGHT; ++i)
+                if((have->light>>i&1) && map[i]<0 && fpe_LightKind(have, i)==kind) {
+                    map[i] = j;
+                    break;
+                }
+            left &= ~(1<<j);
+        }
+}
+
+// The fpe the draw is made with: the state's, or while that one is being built (LIBGL_ASYNCPROGRAMS) the best of the
+// last ready ones the draw's identity drew with (its name, else the identity gl4es infers), whose light slots are
+// then fed by lightmap (fpe_StandInLights); NULL when the draw is skipped.
+static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int count, GLenum type, const void* indices,
+    int8_t* lightmap, int* standin)
+{
+    *standin = 0;
     if(!globals4es.asyncprograms || !gl4es_asyncLinks())
         return fpe_program(ispoint)?glstate->fpe:NULL;
     if(!glstate->standin && !(glstate->standin = standin_new()))
@@ -1247,8 +1322,15 @@ static fpe_fpe_t* fpe_DrawProgram(uint64_t name, int ispoint, int first, int cou
         }
         return fpe;
     }
-    fpe_fpe_t* use = name?(fpe_fpe_t*)standin_find(s, name):NULL;
-    return use?use:(fpe_fpe_t*)standin_find(s, id);
+    const fpe_state_t* want = &glstate->fpe->state;
+    fpe_fpe_t* use = name?fpe_StandInBest(standin_find(s, name), want):NULL;
+    if(!use)
+        use = fpe_StandInBest(standin_find(s, id), want);
+    if(use) {
+        fpe_StandInLights(&use->state, want, lightmap);
+        *standin = 1;
+    }
+    return use;
 }
 
 // The application's name for its next draw: a mesh or surface and its pass, 0 for none.
@@ -1257,11 +1339,73 @@ EXPORT void gl4es_drawName(unsigned long long name) {
         glstate->drawname = name;
 }
 
+// What a stand-in's light slot is fed when the draw has no light of its kind on: no light, finite all through.
+static const light_t fpe_nolight = {
+    {0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 0.f, 0.f, 1.f},  // ambient, diffuse, specular
+    1.f, 0.f, 0.f,                                                      // attenuation
+    {0.f, 0.f, 1.f, 1.f},                                               // position: behind the eye, a direction
+    {0.f, 0.f, -1.f}, 1.f, 180.f                                        // spot direction, exponent, cutoff
+};
+
+// The uniforms of a program's light slot i (when it has it) and its light products, from light l.
+static inline void fpe_LightUniforms(program_t* glprogram, int i, const light_t* l)
+{
+    if(glprogram->builtin_lights[i].has) {
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].ambient, 4, 1, l->ambient);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].diffuse, 4, 1, l->diffuse);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].specular, 4, 1, l->specular);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].position, 4, 1, l->position);
+       if(glprogram->builtin_lights[i].halfVector!=-1) { // not sure of this, isn't gl_Vertex need to be used at some point?
+        GLfloat tmp[4];
+        memcpy(tmp, l->position, 4*sizeof(GLfloat));
+        vector4_normalize(tmp);
+        if(!glstate->light.local_viewer) {
+            tmp[2]+=1.f;
+            vector4_normalize(tmp);
+        }
+        GoUniformfv(glprogram, glprogram->builtin_lights[i].halfVector, 1, 1, tmp);
+       }
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].spotDirection, 3, 1, l->spotDirection);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].spotExponent, 1, 1, &l->spotExponent);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCutoff, 1, 1, &l->spotCutoff);
+       // spotCosCutoff is recomputed when the light's cutoff differs from the one it was computed for
+       if(memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &l->spotCutoff, sizeof(GLfloat)))
+       {
+            memcpy(&glprogram->builtin_lights[i].oldspotCutoff, &l->spotCutoff, sizeof(GLfloat));
+            glprogram->builtin_lights[i].oldspotCosCutoff = cosf(l->spotCutoff*3.1415926535f/180.0f);
+       }
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCosCutoff, 1, 1, &glprogram->builtin_lights[i].oldspotCosCutoff);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].constantAttenuation, 1, 1, &l->constantAttenuation);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].linearAttenuation, 1, 1, &l->linearAttenuation);
+       GoUniformfv(glprogram, glprogram->builtin_lights[i].quadraticAttenuation, 1, 1, &l->quadraticAttenuation);
+    }
+    if(glprogram->builtin_lightprod[0][i].has) {
+        GLfloat tmp[4];
+        vector4_mult(glstate->material.front.ambient, l->ambient, tmp); //TODO: Check that
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].ambient, 4, 1, tmp);
+        vector4_mult(glstate->material.front.diffuse, l->diffuse, tmp);
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].diffuse, 4, 1, tmp);
+        vector4_mult(glstate->material.front.specular, l->specular, tmp);
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].specular, 4, 1, tmp);
+    }
+    if(glprogram->builtin_lightprod[1][i].has) {
+        GLfloat tmp[4];
+        vector4_mult(glstate->material.back.ambient, l->ambient, tmp); //TODO: Check that
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].ambient, 4, 1, tmp);
+        vector4_mult(glstate->material.back.diffuse, l->diffuse, tmp);
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].diffuse, 4, 1, tmp);
+        vector4_mult(glstate->material.back.specular, l->specular, tmp);
+        GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].specular, 4, 1, tmp);
+    }
+}
+
 int realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
     // the handling of GL_BGRA size of GL_DOUBLE using 1 scratch in not ideal, and a waste when dealing with Buffers
     // TODO: have the scratch buffer part of the VBO, and tag it dirty when buffer is changed (or always dirty for VBO 0)
     uint64_t name = glstate->drawname;  // for this draw only
     glstate->drawname = 0;
+    int8_t standin_lights[MAX_LIGHT];   // a stand-in's light slots: the current light each is fed, -1 none
+    int standin = 0;
     if(hardext.esversion==1) return 1;
     LOAD_GLES2(glEnableVertexAttribArray)
     LOAD_GLES2(glDisableVertexAttribArray);
@@ -1336,7 +1480,7 @@ int realize_glenv(int ispoint, int first, int count, GLenum type, const void* in
         if(glprogram != glstate->glsl->glprogram)
             fpe_SyncUniforms(&glstate->glsl->glprogram->cache, glprogram);
     } else {
-        fpe_fpe_t* fpe = fpe_DrawProgram(name, ispoint, first, count, type, indices);
+        fpe_fpe_t* fpe = fpe_DrawProgram(name, ispoint, first, count, type, indices, standin_lights, &standin);
         if(!fpe)
             return 0;   // its program is being built, with no stand-in
         if(glstate->gleshard->program != fpe->prog)
@@ -1459,55 +1603,14 @@ int realize_glenv(int ispoint, int first, int count, GLenum type, const void* in
     // set light and material if needed
     if(glprogram->has_builtin_light)
     {
-        for (int i=0; i<MAX_LIGHT; i++) {
-            if(glprogram->builtin_lights[i].has) {
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].ambient, 4, 1, glstate->light.lights[i].ambient);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].diffuse, 4, 1, glstate->light.lights[i].diffuse);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].specular, 4, 1, glstate->light.lights[i].specular);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].position, 4, 1, glstate->light.lights[i].position);
-               if(glprogram->builtin_lights[i].halfVector!=-1) { // not sure of this, isn't gl_Vertex need to be used at some point?
-                GLfloat tmp[4];
-                memcpy(tmp, glstate->light.lights[i].position, 4*sizeof(GLfloat));
-                vector4_normalize(tmp);
-                if(!glstate->light.local_viewer) {
-                    tmp[2]+=1.f;
-                    vector4_normalize(tmp);
-                }
-                GoUniformfv(glprogram, glprogram->builtin_lights[i].halfVector, 1, 1, tmp);
-               }
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].spotDirection, 3, 1, glstate->light.lights[i].spotDirection);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].spotExponent, 1, 1, &glstate->light.lights[i].spotExponent);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCutoff, 1, 1, &glstate->light.lights[i].spotCutoff);
-               // spotCosCutoff is recomputed when the light's cutoff differs from the one it was computed for
-               if(memcmp(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat)))
-               {
-                    memcpy(&glprogram->builtin_lights[i].oldspotCutoff, &glstate->light.lights[i].spotCutoff, sizeof(GLfloat));
-                    glprogram->builtin_lights[i].oldspotCosCutoff = cosf(glstate->light.lights[i].spotCutoff*3.1415926535f/180.0f);
-               }
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].spotCosCutoff, 1, 1, &glprogram->builtin_lights[i].oldspotCosCutoff);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].constantAttenuation, 1, 1, &glstate->light.lights[i].constantAttenuation);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].linearAttenuation, 1, 1, &glstate->light.lights[i].linearAttenuation);
-               GoUniformfv(glprogram, glprogram->builtin_lights[i].quadraticAttenuation, 1, 1, &glstate->light.lights[i].quadraticAttenuation);
+        if(standin)
+            for (int i=0; i<MAX_LIGHT; i++) {
+                int l = standin_lights[i];
+                fpe_LightUniforms(glprogram, i, (l<0)?&fpe_nolight:&glstate->light.lights[l]);
             }
-            if(glprogram->builtin_lightprod[0][i].has) {
-                GLfloat tmp[4];
-                vector4_mult(glstate->material.front.ambient, glstate->light.lights[i].ambient, tmp); //TODO: Check that
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].ambient, 4, 1, tmp);
-                vector4_mult(glstate->material.front.diffuse, glstate->light.lights[i].diffuse, tmp);
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].diffuse, 4, 1, tmp);
-                vector4_mult(glstate->material.front.specular, glstate->light.lights[i].specular, tmp);
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[0][i].specular, 4, 1, tmp);
-            }
-            if(glprogram->builtin_lightprod[1][i].has) {
-                GLfloat tmp[4];
-                vector4_mult(glstate->material.back.ambient, glstate->light.lights[i].ambient, tmp); //TODO: Check that
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].ambient, 4, 1, tmp);
-                vector4_mult(glstate->material.back.diffuse, glstate->light.lights[i].diffuse, tmp);
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].diffuse, 4, 1, tmp);
-                vector4_mult(glstate->material.back.specular, glstate->light.lights[i].specular, tmp);
-                GoUniformfv(glprogram, glprogram->builtin_lightprod[1][i].specular, 4, 1, tmp);
-            }
-        }
+        else
+            for (int i=0; i<MAX_LIGHT; i++)
+                fpe_LightUniforms(glprogram, i, &glstate->light.lights[i]);
         if(glprogram->builtin_lightmodel.ambient!=-1) {
             GoUniformfv(glprogram, glprogram->builtin_lightmodel.ambient, 4, 1, glstate->light.ambient);
         }
